@@ -2,6 +2,7 @@
 //day la comment
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 #include "stm32g071xx.h" //bên trong đã #include "core_cm0plus.h"
 
 
@@ -9,7 +10,7 @@
 #define PCLK_HZ         64000000U
 #define UART2_BAUD      115200U
 #define RX_BUF_SIZE 64U //cortex M0+ không có khối chia nên bufsize cần dạng luỹ thừa củ 2
-
+#define LINE_SIZE 32U
 
 uint32_t counter = 3;
 uint32_t ticks;
@@ -23,6 +24,10 @@ static uint8_t g_rx_buf[RX_BUF_SIZE] = {0};
 static volatile uint32_t g_rx_head = 0U;
 static volatile uint32_t g_rx_tail = 0U;
 volatile uint32_t g_rx_dropped = 0U; //biến cập nhật khi buffer đầy
+
+static char g_line[LINE_SIZE]; //các ký tự đang nhập
+static uint8_t g_line_len = 0U;
+
 
 static uint8_t rx_push (uint8_t byte){
     uint32_t next_index = (g_rx_head + 1) & (RX_BUF_SIZE - 1);
@@ -45,6 +50,30 @@ static uint8_t rx_pop (uint8_t* out){
     *out = g_rx_buf[g_rx_tail];
     g_rx_tail = next_index;
     return 1U;
+}
+
+static uint8_t line_push(void){
+    uint8_t temp_byte = 0;
+    while(rx_pop(&temp_byte)){
+        if(temp_byte == '\r'){
+            // không làm gì
+        }else if(temp_byte == '\n'){
+            //kết thúc chuỗi
+            if(g_line_len > 0U){
+                g_line[g_line_len] = '\0';
+                g_line_len = 0;
+                return 1U;
+            }
+        }else if (g_line_len < (LINE_SIZE - 1)){
+            g_line[g_line_len] = temp_byte;
+            g_line_len ++;
+        }
+    }
+
+    //không có gì push nữa
+    return 0U;
+
+    
 }
 
 static void delay_ms(uint32_t ms){
@@ -287,10 +316,16 @@ int main(void){
                 uart2_puts("Mode: SLOW\r\n");
             }else uart2_puts("Mode: FAST\r\n");
         }
-
-        while(rx_pop(&echo_byte)){
-            uart2_putc((char)echo_byte);
+        while (line_push() != 0U){
+            if (strcmp(g_line, "fast") == 0){
+                g_fast = -1;
+            } else if (strcmp(g_line, "slow") == 0){
+                g_fast = 1;
+            } else {
+                uart2_puts("Unknow command\r\n");
+            }
         }
+        
         blink_led(g_fast);
     }
 }
