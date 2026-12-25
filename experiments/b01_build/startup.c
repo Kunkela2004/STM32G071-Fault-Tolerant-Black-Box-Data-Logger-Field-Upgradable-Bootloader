@@ -8,7 +8,6 @@ extern uint32_t _ebss;
 
 
 void Reset_Handler(void);
-uint32_t add (uint32_t a, uint32_t b);
 int main(void);
 
 void Default_Handler(void){

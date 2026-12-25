@@ -16,6 +16,12 @@ SECTIONS
 {
     .isr_vector : {KEEP(*(.isr_vector))} > FLASH
     .text : {*(.text) *(.text*). = ALIGN(4);} > FLASH
+    .rodata :
+    {
+        . = ALIGN(4);
+        *(.rodata) *(.rodata*)
+        . = ALIGN(4);
+    } > FLASH
     .data : 
     {
         _sdata = .;
