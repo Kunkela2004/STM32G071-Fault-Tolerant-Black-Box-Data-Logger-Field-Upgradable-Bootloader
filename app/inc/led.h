@@ -1,0 +1,11 @@
+#ifndef LED_H
+#define LED_H
+
+#define LED_PIN 5
+
+
+void led_init(void);
+void led_on(void);
+void led_off(void);
+
+#endif
