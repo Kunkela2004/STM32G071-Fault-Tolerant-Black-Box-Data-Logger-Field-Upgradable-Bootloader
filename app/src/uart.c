@@ -6,36 +6,46 @@
 
 
 #define RX_BUF_SIZE 64U
-static volatile uint8_t g_rx_buf[RX_BUF_SIZE] = {0};
-static volatile uint32_t g_rx_overrun = 0U;
-static volatile uint32_t g_rx_head = 0U;
-static volatile uint32_t g_rx_tail = 0U;
-static volatile uint32_t g_rx_dropped = 0U; //biến cập nhật khi buffer đầy
+#define USART2_RX_DMAMUX 52U
 
-static uint8_t rx_push (uint8_t byte){
-    uint32_t next_index = (g_rx_head + 1) & (RX_BUF_SIZE - 1);
-    if (next_index == g_rx_tail){
-        //buffer đầy
-        g_rx_dropped ++;
-        return 0U;
-    }
-    g_rx_buf[g_rx_head] = byte;
-    g_rx_head = next_index;
-    return 1U;
-}
+static volatile uint8_t g_rx_buf[RX_BUF_SIZE] = {0};
+
+static volatile uint32_t g_rx_tail = 0U;
+
+static volatile uint32_t g_rx_idle_count = 0U;
 
 void USART2_IRQHandler(void){
-    if((USART2 -> ISR & USART_ISR_ORE_Msk) != 0){
-        //nếu có ORE thì phải ghi 1 vào bit ORECF của thanh ghi ICR
-        USART2 -> ICR = USART_ICR_ORECF; //dùng = mà không cần |= là vì ghi 0 không sao, ghi 1 thì xoá cờ, không ảnh hưởng đến các thành phần khác
-        g_rx_overrun ++;
+    if(((USART2 -> ISR) & USART_ISR_IDLE) ==  USART_ISR_IDLE){
+        USART2 -> ICR = USART_ICR_IDLECF; //ghi 1 để xoá cờ
+        g_rx_idle_count ++;
     }
+}
 
-    if((USART2 -> ISR & USART_ISR_RXNE_RXFNE_Msk) != 0U){
-        //nếu đã ghi xong vào RDR, thì đọc ra, cập nhật cờ và thoát
-        rx_push((uint8_t)USART2->RDR);
-    }
-    return;
+static void uart2_rx_dma_init(void){
+    //b1: bật clock cho khối DMA
+    RCC -> AHBENR |= RCC_AHBENR_DMA1EN;
+
+    //b2: cho biết lấy ở đâu, cất vào đâu, bao nhiêu ô. DMA1 có 7 kênh nên ta dùng kênh 1
+    DMA1_Channel1 -> CPAR = (uint32_t)&(USART2 -> RDR); //peripheral address register: đọc ở đâu
+    DMA1_Channel1 -> CMAR = (uint32_t)g_rx_buf;
+    DMA1_Channel1 -> CNDTR = RX_BUF_SIZE;
+
+    //b3: chọn cách chạy. đây là thanh ghi cấu hình cách DMA truyền dữ liệu
+    DMA1_Channel1 -> CCR |= (DMA_CCR_MINC_Msk | DMA_CCR_CIRC); 
+    //MINC: sau mỗi byte thì địa chỉ trong RAM tăng lên 1, không có thì mọi byte rơi vào ô 0
+    //CIRC: hết mảng thì quay về đầu
+    
+    //b4: nối USART2 với kênh 1
+    /*  Nhiều ngoại vi cùng muốn dùng DMA, nên trước mỗi kênh có một bộ chọn gọi là DMAMUX (DMA request multiplexer). 
+    Ghi số hiệu ngoại vi vào, bộ chọn sẽ nối ngoại vi đó tới kênh DMA */
+    //ở đây USART2_RX có số 52 trang 298
+    DMAMUX1_Channel0 -> CCR = USART2_RX_DMAMUX; //chỉ có 1 DMAMUX nên đánh số 1. Channel1 trong DMA1 tương ứng với channel0 của DMAMUX
+
+    //b5: bật kênh DMA_Channel1
+    DMA1_Channel1 -> CCR |= DMA_CCR_EN; 
+
+    //b6: cho USART gọi DMA
+    USART2 -> CR3 |= USART_CR3_DMAR_Msk;
 }
 
 void uart2_init(void){
@@ -75,10 +85,22 @@ void uart2_init(void){
     USART2 -> BRR = (PCLK_HZ + (UART2_BAUD / 2U)) / UART2_BAUD;
     USART2 -> CR1 |= USART_CR1_TE_Msk;// transmit enable. ở đây ta chỉ cần truyền dữ liệu thôi
     USART2 -> CR1 |= USART_CR1_RE_Msk; // bài tiếp theo cần bật chế độ nhận. bit này là cho phép phần cứng nhận dữ liệu
-    USART2 -> CR1 |= USART_CR1_RXNEIE_RXFNEIE_Msk; //cho phép ngoại vi phát yêu cầu ngắt
-    USART2 -> CR1 |= USART_CR1_UE_Msk;
-    NVIC_SetPriority(USART2_IRQn, 1u);
+    USART2 -> CR1 |= USART_CR1_IDLEIE_Msk; //bằng 1 thì cờ IDLE được phép gọi ngắt
+    
+    //cho phép ngắt
+    NVIC_SetPriority(USART2_IRQn, 2U);
     NVIC_EnableIRQ(USART2_IRQn);
+
+    //cho phép nhận qua DMA
+    uart2_rx_dma_init();
+    USART2 -> CR1 |= USART_CR1_UE_Msk;
+}
+
+static uint32_t rx_head(void){
+    uint32_t head = 0;
+    head = RX_BUF_SIZE - (DMA1_Channel1 -> CNDTR);
+    head = head & (RX_BUF_SIZE - 1);
+    return head;
 }
 
 void uart2_putc (char c){
@@ -103,8 +125,9 @@ void uart2_puts (const char* s){
         s++;
     }
 }
+
 uint8_t uart2_read_byte(uint8_t *out){
-    if(g_rx_tail == g_rx_head){
+    if(g_rx_tail == rx_head()){
         //bộ đệm rỗng
         return 0U;
     }
