@@ -13,11 +13,29 @@ static volatile uint8_t g_rx_buf[RX_BUF_SIZE] = {0};
 static volatile uint32_t g_rx_tail = 0U;
 
 static volatile uint32_t g_rx_idle_count = 0U;
+static volatile uint32_t g_rx_fe_count = 0U; //framing error
+static volatile uint32_t g_rx_ne_count = 0U; //noise error
+static volatile uint32_t g_rx_ore_count = 0U; // overrun error
+
 
 void USART2_IRQHandler(void){
-    if(((USART2 -> ISR) & USART_ISR_IDLE) ==  USART_ISR_IDLE){
+    //chụp 1 lần để đọc và kiểm tra, tránh đang đọc ở frame này mà lại bị phần cứng ghi đè ở frame khác
+    uint32_t isr = USART2 -> ISR;
+    if((isr & USART_ISR_IDLE) ==  USART_ISR_IDLE){
         USART2 -> ICR = USART_ICR_IDLECF; //ghi 1 để xoá cờ
         g_rx_idle_count ++;
+    }
+    if((isr & USART_ISR_ORE) ==  USART_ISR_ORE){
+        USART2 -> ICR = USART_ICR_ORECF; //ghi 1 để xoá cờ
+        g_rx_ore_count ++;
+    }
+    if((isr & USART_ISR_FE) ==  USART_ISR_FE){
+        USART2 -> ICR = USART_ICR_FECF; //ghi 1 để xoá cờ
+        g_rx_fe_count ++;
+    }
+    if((isr & USART_ISR_NE) ==  USART_ISR_NE){
+        USART2 -> ICR = USART_ICR_NECF; //ghi 1 để xoá cờ
+        g_rx_ne_count ++;
     }
 }
 
@@ -86,7 +104,7 @@ void uart2_init(void){
     USART2 -> CR1 |= USART_CR1_TE_Msk;// transmit enable. ở đây ta chỉ cần truyền dữ liệu thôi
     USART2 -> CR1 |= USART_CR1_RE_Msk; // bài tiếp theo cần bật chế độ nhận. bit này là cho phép phần cứng nhận dữ liệu
     USART2 -> CR1 |= USART_CR1_IDLEIE_Msk; //bằng 1 thì cờ IDLE được phép gọi ngắt
-    
+    USART2 -> CR3 |= USART_CR3_EIE_Msk; //bằng 1 thì cho phép FE, NE, ORE ngắt CPU và gọi handler
     //cho phép ngắt
     NVIC_SetPriority(USART2_IRQn, 2U);
     NVIC_EnableIRQ(USART2_IRQn);
